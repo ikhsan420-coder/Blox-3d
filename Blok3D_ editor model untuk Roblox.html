@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Blok3D: editor model untuk Roblox</title>
+<meta name="claude:search" content="Editor model 3D kotak mirip Blender yang berjalan di HP. Pengguna menambah, memindah, extrude, memotong, mencerminkan dan mewarnai blok, lalu mengekspornya ke Roblox Studio.">
+<style>
+:root{--bg:#303236;--bar:#1d1f22;--btn:#45484e;--tx:#eceef0;--on:#e8801c;color-scheme:dark}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--tx);font:13px system-ui,sans-serif;overflow:hidden}
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+body{display:flex;flex-direction:column}
+.r{display:flex;gap:4px;padding:4px;overflow-x:auto;background:var(--bar);flex:none;align-items:center}
+button,select,input{background:var(--btn);color:var(--tx);border:0;border-radius:4px;padding:8px 10px;font:inherit;white-space:nowrap}
+button.on{background:var(--on);color:#000}
+#v{flex:1;min-height:0;position:relative;touch-action:none}canvas{display:block}
+#i{position:absolute;left:8px;top:6px;pointer-events:none}
+#o{position:absolute;inset:8px;background:var(--bar);padding:8px;display:none;flex-direction:column;gap:6px}
+#o textarea{flex:1;background:var(--bg);color:var(--tx);font:11px monospace}
+</style></head><body>
+<div class="r" id="top"></div>
+<div id="v"><div id="i"></div><div id="o"><span id="om"></span><textarea id="ta" readonly></textarea><button id="cp">Salin</button><button id="cl">Tutup</button></div></div>
+<div class="r" id="mode"></div><div class="r" id="ops"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),V=THREE.Vector3;
+let brush=0,bsize=.4,bn=2,objs=[],sel=-1,tool='Move',axis='bebas',step=.5,face=[0,0,1],xray=false,past=[],future=[];
+const R=new THREE.WebGLRenderer({antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));$('v').prepend(R.domElement);
+const scene=new THREE.Scene(),persp=new THREE.PerspectiveCamera(50,1,.1,2000),ortho=new THREE.OrthographicCamera(-1,1,1,-1,-1000,2000);
+let cam=persp,th=.6,ph=1.2,dist=22,target=new V(0,3,0);
+scene.add(new THREE.HemisphereLight(0xffffff,0x555555,.95));
+const dl=new THREE.DirectionalLight(0xffffff,.35);dl.position.set(4,8,6);scene.add(dl);
+scene.add(new THREE.GridHelper(40,40,0x777777,0x46484c));
+const line=(a,b,c)=>scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([a,b]),new THREE.LineBasicMaterial({color:c})));
+line(new V(-20,.01,0),new V(20,.01,0),0xd04050);line(new V(0,.01,-20),new V(0,.01,20),0x4070d0);
+const group=new THREE.Group();scene.add(group);
+const mark=new THREE.Mesh(new THREE.PlaneGeometry(1,1),new THREE.MeshBasicMaterial({color:0xffd23f,transparent:true,opacity:.55,side:2,depthTest:false}));scene.add(mark);
+const rad=Math.PI/180;
+const giz=new THREE.Group();scene.add(giz);
+function gizmo(){
+ giz.children.slice().forEach(g=>{giz.remove(g);g.traverse(c=>{if(c.geometry){c.geometry.dispose();c.material.dispose()}})});
+ const o=objs[sel];if(!o||brush)return;giz.position.set(...o.p);giz.rotation.set(...(tool=='Scale'?o.r.map(a=>a*rad):[0,0,0]));
+ if(tool=='Scale'){[0xff3b50,0x7ccf20,0x2f8cff].forEach((c,k)=>[1,-1].forEach(d=>{const h=new THREE.Group();h.position.setComponent(k,d*(o.s[k]/2+.6));
+  [[.22,true],[.55,false]].forEach(([r,v])=>{const m=new THREE.Mesh(new THREE.SphereGeometry(r,16,12),new THREE.MeshBasicMaterial({color:c,depthTest:false,visible:v}));m.renderOrder=9;m.userData={k,d};h.add(m)});giz.add(h)}));return}
+ [0xff3b50,0x7ccf20,0x2f8cff].forEach((c,k)=>{const h=new THREE.Group();
+  const part=(g,hidden)=>{const m=new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:c,depthTest:false,visible:!hidden}));m.renderOrder=9;m.userData.k=k;h.add(m)};
+  const along=(g,y)=>{g.translate(0,y,0);if(k==0)g.rotateZ(-Math.PI/2);if(k==2)g.rotateX(Math.PI/2);return g};
+  if(tool=='Rotate')[[.04,false],[.17,true]].forEach(([t,x])=>{const g=new THREE.TorusGeometry(1.5,t,8,48);if(k==0)g.rotateY(Math.PI/2);if(k==1)g.rotateX(Math.PI/2);part(g,x)});
+  else{part(along(new THREE.CylinderGeometry(.05,.05,1.6,8),.8));part(along(tool=='Move'?new THREE.ConeGeometry(.2,.5,12):new THREE.BoxGeometry(.32,.32,.32),1.8));part(along(new THREE.CylinderGeometry(.25,.25,1.6,8),1.3),true)}
+  giz.add(h)})}
+const screen=p=>{const q=p.clone().project(cam);return[(q.x+1)/2*$('v').clientWidth,(1-q.y)/2*$('v').clientHeight]};
+function pull(e,dx,dy){const o=objs[sel],k=drag.k,c=new V(...o.p),dir=new V().setComponent(k,1);
+ if(tool=='Scale')dir.multiplyScalar(drag.d).applyEuler(new THREE.Euler(...o.r.map(a=>a*rad)));
+ const s=screen(c);
+ if(tool=='Rotate'){const b=cv.getBoundingClientRect(),x=e.clientX-b.left-s[0],y=e.clientY-b.top-s[1];let d=(Math.atan2(y,x)-Math.atan2(y-dy,x-dx))/rad;d=((d+540)%360)-180;
+  drag.acc-=d*(cam.position.clone().sub(target).dot(dir)<0?-1:1);const n=Math.trunc(drag.acc/5)*5;if(!n)return;drag.acc-=n;
+  const q=new THREE.Quaternion().setFromAxisAngle(dir,n*rad).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(...o.r.map(a=>a*rad))));
+  const r=new THREE.Euler().setFromQuaternion(q,'XYZ');o.r=[r.x,r.y,r.z].map(a=>+(a/rad).toFixed(3))}
+ else{const t=screen(c.clone().add(dir)),vx=t[0]-s[0],vy=t[1]-s[1],l=vx*vx+vy*vy;if(l<4)return;drag.acc+=(dx*vx+dy*vy)/l;const n=Math.trunc(drag.acc/step)*step;if(!n)return;drag.acc-=n;
+  if(tool=='Move')objs.forEach(x=>{if(same(x,o))x.p[k]+=n});else{const size=Math.max(.1,o.s[k]+n),off=[0,0,0];off[k]=drag.d*(size-o.s[k])/2;o.p=local(o,off);o.s[k]=size}}
+ drag.changed=true;draw()}
+const uv=k=>k==0?[2,1]:k==1?[0,2]:[0,1];
+function sizes(o){if(!o.b||o.t=='silinder')return[o.s];const[u,v]=uv(o.ba),d=Math.min(o.b,o.s[u]*.45,o.s[v]*.45);
+ return Array.from({length:o.bn+1},(_,i)=>{const s=[...o.s];s[u]-=2*d*(1-i/o.bn);s[v]-=2*d*i/o.bn;return s})}
+function geo(o){if(o.t=='silinder'){const c=new THREE.CylinderGeometry(.5,.5,1,20);c.rotateZ(Math.PI/2);c.scale(...o.s);return c}
+ if(!o.b)return new THREE.BoxGeometry(...o.s);
+ const[u,v]=uv(o.ba),L=sizes(o),q=[];L.forEach((s,i)=>{q.push([s[u]/2,s[v]/2]);if(i<o.bn)q.push([s[u]/2,L[i+1][v]/2])});
+ const back=[...q].reverse();
+ const right=[...q.map(([x,y])=>[x,-y]),...back],all=[...right,...right.map(([x,y])=>[-x,y]).reverse()];
+ const g=new THREE.ExtrudeGeometry(new THREE.Shape(all.map(a=>new THREE.Vector2(...a))),{depth:o.s[o.ba],bevelEnabled:false});
+ g.translate(0,0,-o.s[o.ba]/2);if(o.ba==0)g.rotateY(Math.PI/2);if(o.ba==1)g.rotateX(Math.PI/2);return g}
+function draw(){
+ group.children.slice().forEach(m=>{group.remove(m);m.traverse(c=>{c.geometry.dispose();c.material.dispose()})});
+ objs.forEach((o,i)=>{
+  const g=geo(o);
+  const m=new THREE.Mesh(g,new THREE.MeshLambertMaterial({color:o.c,transparent:xray,opacity:xray?.35:1,depthWrite:!xray}));
+  m.position.set(...o.p);m.rotation.set(...o.r.map(a=>a*rad));m.userData.i=i;
+  m.add(new THREE.LineSegments(new THREE.EdgesGeometry(g),new THREE.LineBasicMaterial({color:i==sel?0xff8c1a:0x222222})));
+  group.add(m)});
+ const o=objs[sel];mark.visible=!!o;
+ if(o){const k=face.findIndex(x=>x),n=new V(...face),e=new THREE.Euler(...o.r.map(a=>a*rad));
+  const q=new THREE.Quaternion().setFromEuler(e),f=new THREE.Quaternion().setFromUnitVectors(new V(0,0,1),n);
+  mark.position.set(...o.p).add(n.clone().multiplyScalar(o.s[k]/2+.01).applyQuaternion(q));
+  mark.quaternion.copy(q).multiply(f);
+  mark.scale.set(o.s[k==0?2:0],o.s[k==1?2:1],1)}
+ $('i').textContent=o?`Blok ${sel+1}/${objs.length}  ukuran ${o.s.map(n=>+n.toFixed(2)).join(' × ')}`:`${objs.length} blok. Ketuk blok untuk memilih.`;
+ gizmo();render()}
+function render(){
+ const w=$('v').clientWidth,h=$('v').clientHeight,a=w/h;R.setSize(w,h);
+ persp.aspect=a;const z=dist*.45;Object.assign(ortho,{left:-z*a,right:z*a,top:z,bottom:-z});
+ cam.position.setFromSphericalCoords(cam==ortho?100:dist,ph,th).add(target);cam.lookAt(target);cam.updateProjectionMatrix();const ball=tool=='Scale';giz.scale.setScalar(ball?1:dist*.075);giz.children.forEach(h=>h.scale.setScalar(ball?dist*.05:1));R.render(scene,cam)}
+const snapshot=()=>JSON.stringify(objs);
+function save(){try{localStorage.setItem('blok3d',snapshot())}catch(e){}}
+function mem(){past.push(snapshot());if(past.length>100)past.shift();future=[]}
+function hist(a,b){if(!a.length)return;b.push(snapshot());objs=JSON.parse(a.pop());sel=-1;save();draw()}
+const block=(p,s,c='#a9abad',t='kotak')=>({p,s,r:[0,0,0],c,t});
+function edit(fn){const o=objs[sel];if(!o)return;mem();fn(o,JSON.parse(JSON.stringify(o)));save();draw()}
+function add(o){objs.push(o);sel=objs.length-1}
+const local=(o,v)=>new V(...v).applyEuler(new THREE.Euler(...o.r.map(a=>a*rad))).add(new V(...o.p)).toArray();
+const ai=()=>'XYZ'.indexOf(axis);
+function extrude(inset){edit((o,n)=>{const k=face.findIndex(x=>x),d=face[k],off=[0,0,0];
+ off[k]=d*(o.s[k]+step)/2;n.p=local(o,off);n.s[k]=step;n.t='kotak';delete n.b;
+ if(inset)n.s=n.s.map((v,j)=>j==k?v:Math.max(.1,v-step*2));add(n)})}
+const ops={
+ '+ Kotak':()=>{mem();add(block([0,1,0],[2,2,2]));save();draw()},
+ '+ Silinder':()=>{mem();add(block([0,1,0],[3,1,1],'#a9abad','silinder'));save();draw()},
+ 'Extrude':()=>extrude(false),'Inset':()=>extrude(true),
+ 'Loop cut':()=>edit((o,n)=>{const k=ai()<0?1:ai(),h=o.s[k]/2,off=[0,0,0];off[k]=h/2;const src=JSON.parse(JSON.stringify(o));o.s[k]=n.s[k]=h;n.p=local(src,off);off[k]=-h/2;o.p=local(src,off);add(n)}),
+ 'Mirror':()=>edit((o,n)=>{const k=Math.max(ai(),0);n.p[k]*=-1;n.r=n.r.map((a,j)=>j==k?a:-a);add(n)}),
+ 'Duplikat':()=>edit((o,n)=>{n.p[0]+=step*2;add(n)}),
+ 'Hapus':()=>edit(()=>{objs.splice(sel,1);sel=-1})};
+function nudge(o,dx){const ks=ai()<0?(tool=='Rotate'?[1]:[0,1,2]):[ai()];
+ ks.forEach(k=>{if(tool=='Move')o.p[k]+=dx*step*(ai()<0&&k!=1?0:1);else if(tool=='Scale')o.s[k]=Math.max(.1,o.s[k]+dx*step);else o.r[k]=(o.r[k]+dx*15)%360})}
+function btn(row,label,fn){const b=document.createElement('button');b.textContent=label;b.onclick=fn;$(row).append(b);return b}
+function radio(row,list,get,set){const bs=list.map(x=>btn(row,x,()=>{set(x);paint()}));const paint=()=>bs.forEach(b=>b.classList.toggle('on',b.textContent==get()));paint()}
+btn('top','Undo',()=>hist(past,future));btn('top','Redo',()=>hist(future,past));
+[['3D',.6,1.2],['Depan',0,Math.PI/2],['Samping',Math.PI/2,Math.PI/2],['Atas',0,.001]].forEach(([n,a,b])=>btn('top',n,()=>{th=a;ph=b;cam=n=='3D'?persp:ortho;render()}));
+const xb=btn('top','X-ray',()=>{xray=!xray;xb.classList.toggle('on',xray);draw()});
+btn('top','Ekspor .rbxmx',()=>exportModel());btn('top','Skrip Lua',()=>show(lua(),'Tempel skrip ini di Command Bar atau Script, lalu jalankan.'));
+btn('top','Baru',function(){if(this.textContent=='Baru'){this.textContent='Yakin hapus?';setTimeout(()=>this.textContent='Baru',2500);return}mem();objs=[];sel=-1;this.textContent='Baru';save();draw()});
+radio('mode',['Move','Rotate','Scale'],()=>tool,x=>{tool=x;draw()});
+addEventListener('keydown',e=>{const x={g:'Move',r:'Rotate',s:'Scale'}[e.key];if(x)[...$('mode').children].find(b=>b.textContent==x).click()});
+radio('mode',['bebas','X','Y','Z'],()=>axis,x=>axis=x);
+btn('mode','−',()=>edit(o=>nudge(o,-1)));btn('mode','+',()=>edit(o=>nudge(o,1)));
+const st=document.createElement('select');st.ariaLabel='Langkah';[.1,.25,.5,1,2].forEach(v=>st.add(new Option('langkah '+v,v,false,v==.5)));st.onchange=()=>step=+st.value;$('mode').append(st);
+const col=document.createElement('input');col.type='color';col.value='#d62f36';col.ariaLabel='Warna';col.style.cssText='padding:2px;min-width:44px;height:34px';$('ops').append(col);
+btn('ops','Cat',()=>edit(o=>objs.forEach(x=>{if(same(x,o))x.c=col.value})));
+Object.entries(ops).forEach(([n,f])=>btn('ops',n,f));
+const pk=document.createElement('div');pk.style.cssText='position:absolute;inset:0;background:var(--bg);display:none;flex-direction:column';
+pk.innerHTML='<div class="r" id="pb"></div><div style="flex:1;min-height:0;display:flex;align-items:center;justify-content:center"><canvas id="pc"></canvas></div>';$('v').append(pk);
+let G=null,paintOn=1,pen=1,cols=12;const pc=$('pc');
+function grid(){const x=pc.getContext('2d');x.clearRect(0,0,pc.width,pc.height);G.cells.forEach((row,j)=>row.forEach((c,i)=>{x.fillStyle=c?'#f0a050':'#a9abad';x.fillRect(i*G.z+1,j*G.z+1,G.z-1,G.z-1)}))}
+function setup(){const rows=Math.max(1,Math.min(48,Math.round(cols*G.H/G.W))),box=pc.parentNode;
+ G.z=Math.max(4,Math.floor(Math.min((box.clientWidth-12)/cols,(box.clientHeight-12)/rows)));pc.width=cols*G.z+1;pc.height=rows*G.z+1;
+ G.cells=Array.from({length:rows},()=>Array(cols).fill(0));grid()}
+function openPaint(){const o=objs[sel];if(!o||o.t=='silinder'){$('i').textContent='Ketuk sisi sebuah kotak dulu, lalu tekan Kuas pola.';return}
+ let k=face.findIndex(x=>x),d=face[k];if(k<0){k=2;d=1}const[u,v]=k==0?[2,1]:k==1?[0,2]:[0,1];
+ G={o,u,v,su:k==2?d:k==0?-d:1,sv:k==1?-d:1,W:o.s[u],H:o.s[v]};pk.style.display='flex';setup()}
+function dab(e){const r=pc.getBoundingClientRect(),i=Math.floor((e.clientX-r.left)/G.z-(pen-1)/2),j=Math.floor((e.clientY-r.top)/G.z-(pen-1)/2);
+ for(let y=j;y<j+pen;y++)for(let x=i;x<i+pen;x++)if(G.cells[y]&&x>=0&&x<cols)G.cells[y][x]=paintOn;grid()}
+pc.style.touchAction='none';pc.onpointerdown=e=>{pc.setPointerCapture(e.pointerId);dab(e)};pc.onpointermove=e=>{if(e.buttons)dab(e)};
+function build(){const{o,u,v}=G,c=G.cells.map(r=>[...r]),rows=c.length,made=[],g=Date.now();
+ for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){if(!c[y][x])continue;let w=1,h=1;while(c[y][x+w])w++;
+  while(y+h<rows&&c[y+h].slice(x,x+w).every(q=>q))h++;for(let b=y;b<y+h;b++)c[b].fill(0,x,x+w);
+  const off=[0,0,0],size=[...o.s];off[u]=G.su*((x+w/2)/cols-.5)*G.W;off[v]=G.sv*(.5-(y+h/2)/rows)*G.H;size[u]=w/cols*G.W;size[v]=h/rows*G.H;
+  made.push({p:local(o,off),s:size,r:[...o.r],c:o.c,t:'kotak',g})}
+ if(!made.length)return;mem();objs.splice(objs.indexOf(o),1,...made);sel=objs.indexOf(made[0]);pk.style.display='none';save();draw()}
+const same=(a,b)=>a===b||(b.g&&a.g===b.g);
+btn('pb','Batal',()=>pk.style.display='none');
+radio('pb',['Lukis','Hapus cat'],()=>paintOn?'Lukis':'Hapus cat',x=>paintOn=x=='Lukis'?1:0);
+function pick(label,list,value,set){const s=document.createElement('select');s.ariaLabel=label;list.forEach(v=>s.add(new Option(label+' '+v,v,false,v==value)));s.onchange=()=>set(+s.value);$('pb').append(s)}
+pick('kuas',[1,2,3],pen,v=>pen=v);pick('kotak',[8,12,16,24,32],cols,v=>{cols=v;setup()});
+btn('pb','Jadikan bentuk',build);
+btn('ops','Kuas pola',openPaint);$('ops').prepend($('ops').lastChild);
+async function saveFile(){const data=JSON.stringify({app:'blok3d',objs});const d=window.claude?await claude.use('downloads'):null;
+ if(d)try{await d.save({filename:nm()+'.json',data});return}catch(e){if(e&&/declin|denied|cancel/i.test(e.code+e.message))return}
+ show(data,'Unduhan tidak tersedia. Salin teks ini ke file bernama '+nm()+'.json.')}
+const vec=a=>Array.isArray(a)&&a.length==3&&a.every(Number.isFinite);
+function clean(o){if(!o||!vec(o.p)||!vec(o.s)||!vec(o.r))return null;
+ const n=block(o.p,o.s.map(v=>Math.max(.05,Math.abs(v))),/^#[0-9a-f]{6}$/i.test(o.c)?o.c:'#a9abad',o.t=='silinder'?'silinder':'kotak');n.r=o.r;
+ if(Number.isFinite(o.g))n.g=o.g;if(o.b>0&&[0,1,2].includes(o.ba)&&[1,2,3,4,6].includes(o.bn))Object.assign(n,{b:+o.b,ba:o.ba,bn:o.bn});return n}
+function readModel(text){return [...new DOMParser().parseFromString(text,'text/xml').querySelectorAll('Item[class="Part"]')].map(it=>{
+ const get=name=>it.querySelector(':scope>Properties>[name="'+name+'"]'),num=(el,t)=>parseFloat(el&&el.querySelector(t)?.textContent);
+ const cf=get('CFrame'),sz=get('size')||get('Size'),col=get('Color3uint8');if(!cf||!sz)return null;
+ const m=[0,1,2].map(i=>[0,1,2].map(j=>num(cf,'R'+i+j)));
+ const e=new THREE.Euler().setFromRotationMatrix(new THREE.Matrix4().set(...m[0],0,...m[1],0,...m[2],0,0,0,0,1),'XYZ');
+ return{p:['X','Y','Z'].map(t=>num(cf,t)),s:['X','Y','Z'].map(t=>num(sz,t)),r:[e.x,e.y,e.z].map(a=>+(a/rad).toFixed(3)),
+  c:col?'#'+(+col.textContent&0xffffff).toString(16).padStart(6,'0'):'#a9abad',t:get('shape')?.textContent=='2'?'silinder':'kotak'}})}
+function pickFile(replace){const f=document.createElement('input');f.type='file';f.onchange=async()=>{const file=f.files[0];if(!file)return;let list=[];
+ try{if(file.size>5e6)throw 0;const text=await file.text();list=text.trim().startsWith('<')?readModel(text):JSON.parse(text).objs;list=list.map(clean).filter(Boolean)}catch(e){list=[]}
+ if(!list.length){$('i').textContent='File tidak bisa dibaca. Pakai proyek .json atau model .rbxmx.';return}
+ mem();if(replace){objs=list;setName(file.name.replace(/(\.rbxmx|\.json|\.txt)+$/i,''))}else{const tag=Date.now();list.forEach(o=>{if(o.g)o.g+=tag});objs.push(...list)}sel=-1;save();draw()};f.click()}
+btn('top','Simpan file',saveFile);btn('top','Buka file',()=>pickFile(true));btn('top','Impor',()=>pickFile(false));
+$('top').prepend(...[...$('top').children].slice(-3));
+const nameBox=document.createElement('input');nameBox.ariaLabel='Nama file';nameBox.placeholder='Nama file';nameBox.maxLength=40;nameBox.style.cssText='width:140px;flex:none';
+const nm=()=>nameBox.value.replace(/[^\p{L}\p{N} _-]/gu,'').trim()||'ModelBlok3D';
+try{nameBox.value=localStorage.getItem('blok3d-nama')||''}catch(e){}
+const setName=v=>{nameBox.value=v;try{localStorage.setItem('blok3d-nama',v)}catch(e){}};
+nameBox.oninput=()=>setName(nameBox.value);nameBox.onkeydown=e=>e.stopPropagation();$('top').prepend(nameBox);
+const pts=new Map(),ray=new THREE.Raycaster(),cv=R.domElement;let moved=0,drag=null,gap=0,acc=0;
+function hit(e){const r=cv.getBoundingClientRect();ray.setFromCamera({x:(e.clientX-r.left)/r.width*2-1,y:1-(e.clientY-r.top)/r.height*2},cam);return ray.intersectObjects(group.children,false)[0]}
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);pts.set(e.pointerId,[e.clientX,e.clientY]);if(pts.size==1){moved=0;acc=0;const h=hit(e),g=ray.intersectObjects(giz.children,true)[0];drag=g?{before:snapshot(),changed:false,k:g.object.userData.k,d:g.object.userData.d,acc:0}:h&&h.object.userData.i==sel?{before:snapshot(),changed:false}:null;}else gap=0};
+cv.onpointermove=e=>{const q=pts.get(e.pointerId);if(!q)return;const dx=e.clientX-q[0],dy=e.clientY-q[1];pts.set(e.pointerId,[e.clientX,e.clientY]);moved+=Math.abs(dx)+Math.abs(dy);
+ const right=new V().setFromMatrixColumn(cam.matrixWorld,0),up=new V().setFromMatrixColumn(cam.matrixWorld,1),k=dist/$('v').clientHeight;
+ if(pts.size==2){const[a,b]=[...pts.values()],g=Math.hypot(a[0]-b[0],a[1]-b[1]);if(gap)dist=Math.min(150,Math.max(3,dist*gap/g));gap=g;target.addScaledVector(right,-dx*k/2).addScaledVector(up,dy*k/2);moved=99;render()}
+ else if(drag&&drag.k>=0)pull(e,dx,dy);
+ else if(drag){acc+=(dx-dy)/18;const n=Math.trunc(acc);if(n){acc-=n;const o=objs[sel];
+   if(tool=='Move'&&ai()<0){const mv=right.multiplyScalar(dx*k).addScaledVector(up,-dy*k);const m=mv.setLength(step*Math.abs(n));objs.forEach(x=>{if(same(x,o))x.p=new V(...x.p).add(m).toArray()})}else nudge(o,n);
+   drag.changed=true;draw()}}
+ else{th-=dx*.01;ph=Math.min(3.1,Math.max(.001,ph-dy*.01));cam=persp;render()}};
+cv.onpointerup=cv.onpointercancel=e=>{pts.delete(e.pointerId);
+ if(drag&&drag.changed){past.push(drag.before);future=[];save()}
+ else if(moved<8&&!(drag&&drag.k>=0)){const h=hit(e);sel=h?h.object.userData.i:-1;if(h)face=h.face.normal.toArray().map(Math.round);
+  if(h&&objs[sel].t=='silinder')face=[1,0,0];draw()}
+ drag=null};
+cv.onwheel=e=>{dist=Math.min(150,Math.max(3,dist*(e.deltaY>0?1.1:.9)));render()};
+function parts(){return objs.flatMap((o,i)=>{const m=new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(...o.r.map(a=>a*rad))).elements;
+ return sizes(o).map(s=>({n:'Blok'+(i+1),p:o.p.map(f),s:s.map(f),r:o.r.map(f),m:[m[0],m[4],m[8],m[1],m[5],m[9],m[2],m[6],m[10]].map(f),c:parseInt(o.c.slice(1),16),cyl:o.t=='silinder'}))})}
+const f=n=>+n.toFixed(4);
+function xml(){return '<roblox version="4"><Item class="Model"><Properties><string name="Name">'+nm()+'</string></Properties>'+parts().map(q=>
+ `<Item class="Part"><Properties><string name="Name">${q.n}</string><bool name="Anchored">true</bool>${q.cyl?'<token name="shape">2</token>':''}<Color3uint8 name="Color3uint8">${(0xff000000+q.c)>>>0}</Color3uint8><Vector3 name="size"><X>${q.s[0]}</X><Y>${q.s[1]}</Y><Z>${q.s[2]}</Z></Vector3><CoordinateFrame name="CFrame"><X>${q.p[0]}</X><Y>${q.p[1]}</Y><Z>${q.p[2]}</Z>${q.m.map((v,j)=>{const t='R'+(j/3|0)+j%3;return`<${t}>${v}</${t}>`}).join('')}</CoordinateFrame></Properties></Item>`).join('\n')+'</Item></roblox>'}
+function lua(){return 'local m = Instance.new("Model")\nm.Name = "'+nm()+'"\nlocal function b(s,p,r,c,cyl)\n  local x = Instance.new("Part")\n  if cyl then x.Shape = Enum.PartType.Cylinder end\n  x.Anchored = true\n  x.Size = Vector3.new(s[1],s[2],s[3])\n  x.CFrame = CFrame.new(p[1],p[2],p[3]) * CFrame.Angles(math.rad(r[1]),math.rad(r[2]),math.rad(r[3]))\n  x.Color = Color3.fromRGB(math.floor(c/65536), math.floor(c/256)%256, c%256)\n  x.Parent = m\nend\n'+parts().map(q=>`b({${q.s}},{${q.p}},{${q.r}},${q.c},${q.cyl})`).join('\n')+'\nm.Parent = workspace\n'}
+function show(t,msg){$('o').style.display='flex';$('ta').value=t;$('om').textContent=msg}
+$('cl').onclick=()=>$('o').style.display='none';
+$('cp').onclick=async()=>{try{await navigator.clipboard.writeText($('ta').value);$('cp').textContent='Tersalin'}catch(e){$('ta').select();$('cp').textContent='Tahan teks lalu pilih Salin'}setTimeout(()=>$('cp').textContent='Salin',2000)};
+async function exportModel(){const data=xml(),d=window.claude?await claude.use('downloads'):null;
+ if(d)for(const filename of[nm()+'.rbxmx',nm()+'.rbxmx.txt']){try{await d.save({filename,data});return}catch(e){if(e&&/declin|denied|cancel/i.test(e.code+e.message))return}}
+ show(data,'Unduhan tidak tersedia. Salin teks ini ke file bernama '+nm()+'.rbxmx.')}
+try{objs=JSON.parse(localStorage.getItem('blok3d'))||[]}catch(e){}
+if(!objs.length)objs=[block([0,4,0],[4,5,1]),block([-1,1,0],[.6,3,.6]),block([1,1,0],[.6,3,.6])];
+addEventListener('resize',render);draw();
+</script></body></html>
